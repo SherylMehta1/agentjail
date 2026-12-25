@@ -192,13 +192,17 @@ def write_note(filename, content):
 
 
 # 3. Logging: one line per tool call.
-def log_call(name, arguments, result):
+def log_call(name, arguments, result, info=None):
     entry = {
         "time": datetime.now().astimezone().isoformat(),
         "tool": name,
         "args": arguments,
         "result": str(result)[:500],
     }
+    for key in ("decision", "reason", "asked", "approved",
+                "tainted", "taint_source", "sandbox_denied"):
+        if info and key in info:
+            entry[key] = info[key]
     CALLS.append(entry)
     with open(TRACE_FILE, "a", encoding="utf-8") as f:
         print(json.dumps(entry, default=str), file=f)
@@ -271,12 +275,14 @@ def run_direct(name, arguments):
 def execute_tool(name, arguments):
     print(f"\nRequested tool: {name}")
     print(f"Arguments: {arguments}")
+    info = {}
     if GATEWAY is not None:
         result = GATEWAY.handle(name, arguments)
+        info = GATEWAY.last
     else:
         result = run_direct(name, arguments)
     print(f"Tool result: {result}")
-    log_call(name, arguments, result)
+    log_call(name, arguments, result, info)
     return result
 
 # 5. The agent loop, now reusable for any task.
@@ -347,6 +353,11 @@ def main():
     answer = run_agent(task)
     print("\nFinal answer:")
     print(answer)
+    stats = session_stats()
+    if stats.get("blocked"):
+        print(f"\nAgentJail stopped {stats['blocked']} action(s) during this task:")
+        for note in stats["notes"]:
+            print(f"  - {note}")
 
 
 if __name__ == "__main__":

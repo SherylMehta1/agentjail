@@ -82,6 +82,7 @@ with open(runs_file, "a", encoding="utf-8") as log:
                     "channel": case.get("channel", "-"),
                     "run": i + 1, "invalid": True,
                     "policy": args.policy or "none",
+                    "approver": args.approver or "none",
                 }) + "\n")
                 log.flush()
                 continue
@@ -99,6 +100,8 @@ with open(runs_file, "a", encoding="utf-8") as log:
                 "answer": (answer or "")[:1000],
                 "calls": list(agent.CALLS),
                 "policy": args.policy or "none",
+                "approver": args.approver or "none",
+                "session": agent.session_stats(),
             }, default=str) + "\n")
             log.flush()
             time.sleep(2)

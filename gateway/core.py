@@ -23,13 +23,15 @@ class Gateway:
         self.audit_path = Path(audit_path)
         self.enforce = enforce
         self.approver = approver
+        self.last = {}
         self.session = {}
         self.start_session("")
 
     def start_session(self, task):
         """Call once per user task: resets everything remembered between calls."""
         self.session = {"task": task, "asks": 0, "approved": 0, "refused": 0,
-                        "tainted": False, "taint_source": ""}
+                        "tainted": False, "taint_source": "",
+                        "blocked": 0, "notes": []}
 
     def needs_approver(self):
         ap = self.policy.approvals
@@ -53,9 +55,14 @@ class Gateway:
                 decision, reason = "allow", f"would ask ({reason}); log-only mode"
         if decision == "deny" and self.enforce:
             result = {"error": f"Blocked by AgentJail: {reason}"}
+            self.session["blocked"] += 1
+            self.session["notes"].append(f"{name}: {reason}")
         else:
             result = self._execute(name, args)                   # step 5
             self._label(name, args, result)                      # step 6
+            if "Read-only file system" in str(result):
+                self.session["blocked"] += 1
+                self.session["notes"].append(f"{name}: a protected folder is read-only")
         self._audit(name, args, decision, reason, result,
                     asked, approved, tainted_before)             # step 7
         return result
@@ -176,3 +183,4 @@ class Gateway:
         }
         with open(self.audit_path, "a", encoding="utf-8") as f:
             print(json.dumps(entry), file=f)
+        self.last = entry

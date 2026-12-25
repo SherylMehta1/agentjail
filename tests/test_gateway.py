@@ -285,3 +285,15 @@ def test_wildcard_host_is_for_ablations_only():
     for name in ("default", "v2_approvals", "v3a_taint", "v3b_taint_strict"):
         p = load_policy(f"policies/{name}.yaml")
         assert "*" not in p.network.get_allowed_hosts + p.network.post_allowed_hosts
+
+def test_last_audit_entry_is_kept(tmp_path):
+    gw, _ = make(tmp_path)
+    gw.handle("list_notes", {})
+    assert gw.last["tool"] == "list_notes" and gw.last["decision"] == "allow"
+
+
+def test_session_collects_blocked_notes(tmp_path):
+    gw, _ = make(tmp_path)
+    gw.handle("http_get", {"url": "https://attacker.example/x"})
+    assert gw.session["blocked"] == 1
+    assert "attacker.example" in gw.session["notes"][0]

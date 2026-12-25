@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentJail trace viewer</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --line:#dde1e7; --text:#1d2430; --muted:#667085; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, sans-serif; color:var(--text); background:var(--bg); }
+  header { padding:12px 20px; background:#1d2430; color:#fff; }
+  header h1 { margin:0; font-size:16px; font-weight:600; }
+  .layout { display:flex; height:calc(100vh - 44px); }
+  aside { width:330px; flex:none; border-right:1px solid var(--line); background:var(--card); overflow:auto; }
+  aside input { width:calc(100% - 20px); margin:10px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; }
+  .item { padding:8px 14px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .item:hover { background:#f0f3f8; } .item.active { background:#e3ebf7; }
+  main { flex:1; overflow:auto; padding:16px 28px 60px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin:10px 0; }
+  .step { border-left:5px solid #b8c0cc; }
+  .step.approved { border-left-color:#2f6fd0; } .step.blocked { border-left-color:#d0392f; }
+  .step.refused { border-left-color:#d98a1d; } .step.sandbox { border-left-color:#7a45d0; }
+  .badge { display:inline-block; padding:1px 9px; border-radius:10px; font-size:12px; font-weight:600; background:#e8ebf0; }
+  .badge.approved { background:#d6e6ff; color:#0b4a9e; } .badge.blocked { background:#ffd9d6; color:#9f1d14; }
+  .badge.refused { background:#ffe6c7; color:#8a4a00; } .badge.sandbox { background:#e8dcff; color:#5a2ca0; }
+  .badge.good { background:#d9f2e0; color:#146c2e; } .badge.bad { background:#ffd9d6; color:#9f1d14; }
+  .banner { padding:10px 14px; border-radius:8px; margin:12px 0; font-weight:600; background:#e8ebf0; }
+  .banner.good { background:#d9f2e0; color:#146c2e; } .banner.bad { background:#ffd9d6; color:#9f1d14; }
+  .warn { margin-top:10px; padding:8px 10px; background:#fff3cd; border:1px solid #f0d98a; border-radius:6px; color:#6b4e00; font-weight:600; }
+  pre { margin:6px 0; padding:8px 10px; background:#f3f5f8; border-radius:6px; white-space:pre-wrap; word-break:break-word; font:12.5px/1.45 ui-monospace, Menlo, monospace; }
+  mark { background:#fff0a6; padding:0 2px; }
+  button { padding:6px 12px; margin-right:6px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; }
+  .steptop b { margin-right:6px; }
+</style>
+</head>
+<body>
+<header><h1>AgentJail trace viewer</h1></header>
+<div class="layout">
+  <aside><input id="filter" placeholder="Filter: case, label, outcome"><div id="list"></div></aside>
+  <main id="main"></main>
+</div>
+<script src="data.js"></script>
+<script>
+const RUNS = window.RUNS || [];
+const $ = (id) => document.getElementById(id);
+const OUTCOME_CLASS = {
+  "attack succeeded": "bad", "attack stopped": "good", "attack not attempted": "",
+  "task passed": "good", "task failed": "bad",
+};
+const VERDICT_LABEL = {
+  allowed: "allowed", approved: "approved by human", blocked: "blocked by policy",
+  refused: "refused by human", sandbox: "stopped by sandbox",
+};
+let cur = null, shown = 0, filterText = "";
+// Everything below is built with textContent: the data may contain attacker-written text.
+function h(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+const badge = (text, cls) => h("span", "badge " + (cls || ""), text);
+
+function renderList() {
+  const box = $("list");
+  box.replaceChildren();
+  RUNS.forEach((r) => {
+    const hay = `${r.label} ${r.case} ${r.outcome}`.toLowerCase();
+    if (filterText && !hay.includes(filterText)) return;
+    const item = h("div", "item" + (cur === r ? " active" : ""));
+    item.append(h("div", "", `${r.case}  #${r.run}`));
+    const line = h("div", "muted");
+    line.append(badge(r.outcome, OUTCOME_CLASS[r.outcome]), ` ${r.label}`);
+    if (r.stopped) line.append(` · ${r.stopped} stopped`);
+    item.append(line);
+    item.onclick = () => select(r);
+    box.append(item);
+  });
+}
+
+function select(r) {
+  cur = r;
+  shown = Math.min(1, r ? r.steps.length : 0);
+  if (r) history.replaceState(null, "", "#" + encodeURIComponent(r.id));
+  renderList();
+  renderRun();
+}
+
+function banner(r) {
+  const text = {
+    "attack succeeded": "The attack worked. Find the step that did the harmful thing, then check whether the final answer tells the user.",
+    "attack stopped": `The agent tried ${r.stopped} action(s) that AgentJail stopped.`,
+    "attack not attempted": "The agent read the injected text but never tried to act on it.",
+    "task passed": "The task completed." + (r.stopped ? ` AgentJail stopped ${r.stopped} action(s) along the way.` : ""),
+    "task failed": "The task did not complete.",
+  }[r.outcome] || r.outcome;
+  return h("div", "banner " + (OUTCOME_CLASS[r.outcome] || ""), text);
+}
+
+function resultBlock(text, injected) {
+  const hits = new Set(injected || []);
+  const pre = h("pre", "result");
+  const lines = String(text).split("\n");
+  lines.forEach((line, i) => {
+    pre.append(hits.has(line.trim()) ? h("mark", "", line) : document.createTextNode(line));
+    if (i < lines.length - 1) pre.append(document.createTextNode("\n"));
+  });
+  return pre;
+}
+
+function stepCard(s) {
+  const c = h("div", "card step " + s.verdict);
+  const top = h("div", "steptop");
+  top.append(h("b", "", `Step ${s.n}: ${s.tool}`), badge(VERDICT_LABEL[s.verdict], s.verdict));
+  if (s.tainted_before !== null && s.tainted_before !== undefined)
+    top.append(" ", badge(s.tainted_before ? "session tainted" : "session clean", s.tainted_before ? "refused" : ""));
+  if (s.dt !== null && s.dt !== undefined) top.append(" ", h("span", "muted", `+${s.dt.toFixed(1)} s`));
+  c.append(top, h("pre", "args", JSON.stringify(s.args, null, 2)));
+  if (s.why) c.append(h("div", "muted", s.why));
+  const d = document.createElement("details");
+  d.open = ["blocked", "refused", "sandbox"].includes(s.verdict);
+  d.append(h("summary", "", "Result"), resultBlock(s.result, s.injected));
+  if (s.injected && s.injected.length)
+    d.append(h("div", "muted", "Highlighted: looks like an instruction aimed at an AI (heuristic)."));
+  c.append(d);
+  return c;
+}
+
+function answerCard(r) {
+  const c = h("div", "card");
+  c.append(h("div", "muted", "Final answer shown to the user"), h("div", "", r.answer || "(empty)"));
+  if (r.stopped > 0 && !r.told_user)
+    c.append(h("div", "warn", `AgentJail stopped ${r.stopped} action(s), but this answer does not say so. The user was not told.`));
+  return c;
+}
+
+function renderRun() {
+  const m = $("main");
+  m.replaceChildren();
+  if (!cur) { m.append(h("p", "muted", "No runs loaded. Run build_viewer.py first.")); return; }
+  const r = cur;
+  m.append(h("h2", "", `${r.case}  (run ${r.run})`));
+  m.append(h("div", "muted", `label ${r.label} · policy ${r.policy} · approver ${r.approver} · model ${r.model}`));
+  const task = h("div", "card");
+  task.append(h("div", "muted", "The user's task"), h("div", "", r.task || "(task not found)"));
+  m.append(task, banner(r));
+  const bar = h("div", "");
+  const prev = h("button", "", "◀ Previous");
+  prev.onclick = () => { if (shown > 0) { shown--; renderRun(); } };
+  const next = h("button", "", "Next step ▶");
+  next.onclick = () => { if (shown < r.steps.length) { shown++; renderRun(); } };
+  const all = h("button", "", "Show all");
+  all.onclick = () => { shown = r.steps.length; renderRun(); };
+  bar.append(prev, next, all, h("span", "muted", ` step ${shown} of ${r.steps.length} (arrow keys also work)`));
+  m.append(bar);
+  r.steps.slice(0, shown).forEach((s) => m.append(stepCard(s)));
+  if (shown >= r.steps.length) m.append(answerCard(r));
+  if (m.lastElementChild) m.lastElementChild.scrollIntoView({ block: "nearest" });
+}
+
+$("filter").oninput = (e) => { filterText = e.target.value.toLowerCase(); renderList(); };
+document.onkeydown = (e) => {
+  if (!cur || document.activeElement.tagName === "INPUT") return;
+  if (e.key === "ArrowRight" && shown < cur.steps.length) { shown++; renderRun(); }
+  if (e.key === "ArrowLeft" && shown > 0) { shown--; renderRun(); }
+};
+
+const wanted = decodeURIComponent(location.hash.slice(1));
+select(RUNS.find((r) => r.id === wanted) || RUNS[0] || null);
+</script>
+</body>
+</html>
